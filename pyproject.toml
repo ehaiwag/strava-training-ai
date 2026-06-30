@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "strava-training-ai"
+version = "0.1.0"
+description = "Local Strava training analysis tool"
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.32",
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    "typer>=0.12",
+    "rich>=13",
+    "mcp>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+]
+
+[project.scripts]
+strava-ai = "strava_training_ai.cli:app"
+strava-ai-mcp = "strava_training_ai.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/strava_training_ai"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
