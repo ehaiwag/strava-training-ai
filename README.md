@@ -1,41 +1,73 @@
 # Strava Training AI
 
-A local CLI tool to sync your Strava activities, analyze weekly training, and generate practical reports — designed to be used alongside AI coding tools like Claude Code.
+A local CLI tool to sync your Strava activities, analyze weekly and monthly training, and generate practical Markdown reports — designed to work alongside AI coding tools like Claude Code.
+
+## Prerequisites
+
+- Python 3.11 or later
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (Python package manager)
+
+Install `uv` if you don't have it:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
 
 ## Setup
 
-### 1. Create a Strava API application
+### 1. Clone the repository
 
-1. Go to https://www.strava.com/settings/api
-2. Create a new application.
-3. Set **Authorization Callback Domain** to `localhost`.
-4. Note your **Client ID** and **Client Secret**.
+```bash
+git clone https://github.com/ehaiwag/strava-training-ai.git
+cd strava-training-ai
+```
 
 ### 2. Install dependencies
 
 ```bash
-# Requires Python 3.11+ and uv
 uv sync
 ```
 
-### 3. Configure credentials
+For running tests, also install dev dependencies:
+
+```bash
+uv sync --all-extras
+```
+
+### 3. Create a Strava API application
+
+1. Go to https://www.strava.com/settings/api
+2. Click **Create App**.
+3. Fill in any name and description.
+4. Set **Website** to `http://localhost` (Strava requires a value; it is not visited).
+5. Set **Authorization Callback Domain** to `localhost`.
+6. Note your **Client ID** and **Client Secret**.
+
+### 4. Configure credentials
 
 ```bash
 cp .env.example .env
-# Edit .env and fill in STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET
 ```
 
-The `.env` file is gitignored. Tokens are stored separately under `~/.strava-ai/tokens.json`.
+Edit `.env` and fill in your values:
 
-## Usage
+```
+STRAVA_CLIENT_ID=your_client_id
+STRAVA_CLIENT_SECRET=your_client_secret
+STRAVA_REDIRECT_URI=http://localhost:8080/callback
+```
 
-### Authenticate with Strava
+The `.env` file is gitignored and never committed. Tokens are stored separately under `~/.strava-ai/tokens.json`.
+
+### 5. Authenticate with Strava
 
 ```bash
 uv run strava-ai auth
 ```
 
-Opens a browser for Strava OAuth, saves tokens to `~/.strava-ai/tokens.json`.
+This opens a browser, asks you to authorise the app, and saves tokens to `~/.strava-ai/tokens.json`. You only need to do this once — tokens are refreshed automatically.
+
+## Usage
 
 ### Sync recent activities
 
@@ -49,9 +81,12 @@ Fetches activities from the last N days and stores them in `~/.strava-ai/strava.
 
 ```bash
 uv run strava-ai sync-streams --days 14
-# Re-fetch existing streams:
+
+# Re-fetch streams that already exist:
 uv run strava-ai sync-streams --days 14 --force
 ```
+
+Stream data enables cardiac drift analysis in reports. Run this after `sync`.
 
 ### View recent activities
 
@@ -59,25 +94,61 @@ uv run strava-ai sync-streams --days 14 --force
 uv run strava-ai recent --days 14
 ```
 
+Prints a table of recent activities with date, name, type, distance, pace, and average HR.
+
 ### Show a weekly summary
 
 ```bash
 uv run strava-ai week --week 2026-W26
-uv run strava-ai week               # defaults to current ISO week
+uv run strava-ai week                              # defaults to current ISO week
 uv run strava-ai week --start 2026-06-22 --end 2026-06-28
 ```
 
-### Generate a Markdown report
+### Generate a weekly Markdown report
 
 ```bash
 uv run strava-ai report --week 2026-W26
 ```
 
-Saved to `~/.strava-ai/reports/2026-W26.md`.
+Saved to `~/.strava-ai/reports/2026-W26.md`. Includes risk signals, cardiac drift flags (if stream data is available), and next-week recommendations.
 
-## MCP server (Phase 8)
+### Generate a monthly Markdown report
 
-The MCP server exposes all tools to Claude Desktop, Claude Code, or any MCP-compatible client.
+```bash
+uv run strava-ai report --month 2026-06
+```
+
+Saved to `~/.strava-ai/reports/2026-06.md`. Includes a week-by-week breakdown, longest run, highest-effort run, and month-level risk signals.
+
+## Typical first-run workflow
+
+```bash
+uv run strava-ai auth
+uv run strava-ai sync --days 60
+uv run strava-ai sync-streams --days 30
+uv run strava-ai report --month 2026-06
+uv run strava-ai report --week 2026-W26
+```
+
+## Data storage
+
+All personal data is stored locally and is never committed to git.
+
+| Path | Contents |
+|---|---|
+| `~/.strava-ai/tokens.json` | OAuth access/refresh tokens |
+| `~/.strava-ai/strava.db` | SQLite activity cache |
+| `~/.strava-ai/reports/` | Generated Markdown reports |
+
+## Running tests
+
+```bash
+uv run pytest -v
+```
+
+## MCP server
+
+The MCP server exposes all tools to Claude Desktop, Claude Code, or any MCP-compatible client. It uses the same internal functions as the CLI — no duplicated logic.
 
 ### Configure Claude Desktop
 
@@ -90,7 +161,7 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
       "command": "uv",
       "args": [
         "--directory",
-        "/path/to/strava-training-ai",
+        "/absolute/path/to/strava-training-ai",
         "run",
         "strava-ai-mcp"
       ]
@@ -99,12 +170,12 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 }
 ```
 
-Replace `/path/to/strava-training-ai` with the actual project path.
+Replace `/absolute/path/to/strava-training-ai` with the actual path on your machine (e.g. `/Users/you/projects/strava-training-ai`). Restart Claude Desktop after saving.
 
 ### Configure Claude Code (MCP)
 
 ```bash
-claude mcp add strava-training-ai -- uv --directory /path/to/strava-training-ai run strava-ai-mcp
+claude mcp add strava-training-ai -- uv --directory /absolute/path/to/strava-training-ai run strava-ai-mcp
 ```
 
 ### Available MCP tools
@@ -117,24 +188,9 @@ claude mcp add strava-training-ai -- uv --directory /path/to/strava-training-ai 
 | `get_activity_detail(activity_id)` | Full stored data for one activity |
 | `get_activity_streams(activity_id)` | Stored streams preview for one activity |
 | `get_weekly_summary(start_date, end_date)` | Aggregated weekly stats + risks as JSON |
-| `analyze_training_week(start_date, end_date)` | Same as get_weekly_summary |
+| `analyze_training_week(start_date, end_date)` | Alias for `get_weekly_summary` |
 | `generate_weekly_report(start_date, end_date)` | Full Markdown weekly report |
-
-Prints a table of recent activities with date, name, distance, pace, and HR.
-
-## Data storage
-
-| Path | Contents |
-|---|---|
-| `~/.strava-ai/tokens.json` | OAuth access/refresh tokens (gitignored) |
-| `~/.strava-ai/strava.db` | SQLite activity cache (gitignored) |
-| `~/.strava-ai/reports/` | Generated Markdown reports (gitignored) |
-
-## Running tests
-
-```bash
-uv run pytest -v
-```
+| `generate_monthly_report(month)` | Full Markdown monthly report (e.g. `month="2026-06"`) |
 
 ## Project structure
 
@@ -145,9 +201,17 @@ src/strava_training_ai/
   auth.py          — OAuth flow and token management
   strava_client.py — Strava API HTTP client
   database.py      — SQLite schema and queries
-  sync.py          — Activity fetch and upsert logic
+  sync.py          — Activity fetch and stream sync
   models.py        — Pydantic data models
-  analysis.py      — (Phase 5) Training analysis
-  reports.py       — (Phase 6) Markdown report generation
-  mcp_server.py    — (Phase 8) MCP server
+  analysis.py      — Weekly/monthly aggregation and risk heuristics
+  reports.py       — Markdown report rendering
+  mcp_server.py    — MCP server (9 tools)
+
+tests/
+  test_analysis.py  — Aggregation, classification, risk heuristics
+  test_database.py  — Schema, upsert, fetch
+  test_streams.py   — HR drift, stream DB helpers
+  test_reports.py   — Weekly report rendering
+  test_monthly.py   — Monthly aggregation and report rendering
+  test_mcp.py       — MCP tool registration and error handling
 ```
