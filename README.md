@@ -25,13 +25,15 @@ cd strava-training-ai
 ### 2. Install dependencies
 
 ```bash
-uv sync
+uv sync --no-editable
+uv run --no-editable python scripts/doctor.py
 ```
 
 For running tests, also install dev dependencies:
 
 ```bash
-uv sync --all-extras
+uv sync --all-extras --no-editable
+uv run --no-editable pytest -q
 ```
 
 ### 3. Create a Strava API application
@@ -62,7 +64,7 @@ The `.env` file is gitignored and never committed. Tokens are stored separately 
 ### 5. Authenticate with Strava
 
 ```bash
-uv run strava-ai auth
+uv run --no-editable strava-ai auth
 ```
 
 This opens a browser, asks you to authorise the app, and saves tokens to `~/.strava-ai/tokens.json`. You only need to do this once — tokens are refreshed automatically.
@@ -72,7 +74,7 @@ This opens a browser, asks you to authorise the app, and saves tokens to `~/.str
 ### Sync recent activities
 
 ```bash
-uv run strava-ai sync --days 30
+uv run --no-editable strava-ai sync --days 30
 ```
 
 Fetches activities from the last N days and stores them in `~/.strava-ai/strava.db`.
@@ -80,10 +82,10 @@ Fetches activities from the last N days and stores them in `~/.strava-ai/strava.
 ### Sync stream data (HR, pace, cadence per second)
 
 ```bash
-uv run strava-ai sync-streams --days 14
+uv run --no-editable strava-ai sync-streams --days 14
 
 # Re-fetch streams that already exist:
-uv run strava-ai sync-streams --days 14 --force
+uv run --no-editable strava-ai sync-streams --days 14 --force
 ```
 
 Stream data enables cardiac drift analysis in reports. Run this after `sync`.
@@ -91,7 +93,7 @@ Stream data enables cardiac drift analysis in reports. Run this after `sync`.
 ### View recent activities
 
 ```bash
-uv run strava-ai recent --days 14
+uv run --no-editable strava-ai recent --days 14
 ```
 
 Prints a table of recent activities with date, name, type, distance, pace, and average HR.
@@ -99,15 +101,15 @@ Prints a table of recent activities with date, name, type, distance, pace, and a
 ### Show a weekly summary
 
 ```bash
-uv run strava-ai week --week 2026-W26
-uv run strava-ai week                              # defaults to current ISO week
-uv run strava-ai week --start 2026-06-22 --end 2026-06-28
+uv run --no-editable strava-ai week --week 2026-W26
+uv run --no-editable strava-ai week                              # defaults to current ISO week
+uv run --no-editable strava-ai week --start 2026-06-22 --end 2026-06-28
 ```
 
 ### Generate a weekly Markdown report
 
 ```bash
-uv run strava-ai report --week 2026-W26
+uv run --no-editable strava-ai report --week 2026-W26
 ```
 
 Saved to `~/.strava-ai/reports/2026-W26.md`. Includes risk signals, cardiac drift flags (if stream data is available), and next-week recommendations.
@@ -115,7 +117,7 @@ Saved to `~/.strava-ai/reports/2026-W26.md`. Includes risk signals, cardiac drif
 ### Generate a monthly Markdown report
 
 ```bash
-uv run strava-ai report --month 2026-06
+uv run --no-editable strava-ai report --month 2026-06
 ```
 
 Saved to `~/.strava-ai/reports/2026-06.md`. Includes a week-by-week breakdown, longest run, highest-effort run, and month-level risk signals.
@@ -123,11 +125,11 @@ Saved to `~/.strava-ai/reports/2026-06.md`. Includes a week-by-week breakdown, l
 ## Typical first-run workflow
 
 ```bash
-uv run strava-ai auth
-uv run strava-ai sync --days 60
-uv run strava-ai sync-streams --days 30
-uv run strava-ai report --month 2026-06
-uv run strava-ai report --week 2026-W26
+uv run --no-editable strava-ai auth
+uv run --no-editable strava-ai sync --days 60
+uv run --no-editable strava-ai sync-streams --days 30
+uv run --no-editable strava-ai report --month 2026-06
+uv run --no-editable strava-ai report --week 2026-W26
 ```
 
 ## Data storage
@@ -143,8 +145,28 @@ All personal data is stored locally and is never committed to git.
 ## Running tests
 
 ```bash
-uv run pytest -v
+uv run --no-editable pytest -v
 ```
+
+## Troubleshooting setup
+
+This project uses a `src/` layout. Some Python/uv/macOS combinations can fail to
+load editable-install `.pth` files, which shows up as:
+
+```text
+ModuleNotFoundError: No module named 'strava_training_ai'
+```
+
+Use the non-editable install path shown above:
+
+```bash
+uv sync --no-editable
+uv run --no-editable python scripts/doctor.py
+```
+
+For normal CLI usage, prefer `uv run --no-editable strava-ai ...`. This copies
+the package into the virtual environment instead of relying on editable import
+hooks, so a fresh clone behaves like an installed application.
 
 ## MCP server
 
@@ -163,6 +185,7 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
         "--directory",
         "/absolute/path/to/strava-training-ai",
         "run",
+        "--no-editable",
         "strava-ai-mcp"
       ]
     }
@@ -175,7 +198,7 @@ Replace `/absolute/path/to/strava-training-ai` with the actual path on your mach
 ### Configure Claude Code (MCP)
 
 ```bash
-claude mcp add strava-training-ai -- uv --directory /absolute/path/to/strava-training-ai run strava-ai-mcp
+claude mcp add strava-training-ai -- uv --directory /absolute/path/to/strava-training-ai run --no-editable strava-ai-mcp
 ```
 
 ### Available MCP tools
