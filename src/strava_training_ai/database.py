@@ -143,6 +143,14 @@ def fetch_activities_since(
     return [dict(r) for r in rows]
 
 
+def fetch_activity(conn: sqlite3.Connection, activity_id: int) -> dict | None:
+    """Return one activity row by ID, or None if missing."""
+    row = conn.execute(
+        "SELECT * FROM activities WHERE id = ?", (activity_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def count_activities(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
 
@@ -158,6 +166,32 @@ def fetch_activities_in_range(
         ORDER BY start_date ASC
         """,
         (start_iso, end_iso),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def fetch_similar_run_activities(
+    conn: sqlite3.Connection,
+    target_distance_m: float,
+    start_iso: str,
+    end_iso: str,
+    tolerance_m: float = 150.0,
+) -> list[dict]:
+    """Return run activities near target_distance_m in a date range."""
+    rows = conn.execute(
+        """
+        SELECT * FROM activities
+        WHERE start_date >= ? AND start_date <= ?
+          AND sport_type IN ('Run', 'TrailRun', 'VirtualRun', 'Treadmill')
+          AND distance_m BETWEEN ? AND ?
+        ORDER BY start_date ASC
+        """,
+        (
+            start_iso,
+            end_iso,
+            max(0, target_distance_m - tolerance_m),
+            target_distance_m + tolerance_m,
+        ),
     ).fetchall()
     return [dict(r) for r in rows]
 

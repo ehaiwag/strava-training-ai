@@ -209,7 +209,10 @@ claude mcp add strava-training-ai -- uv --directory /absolute/path/to/strava-tra
 | `sync_strava_streams(days, force)` | Fetch per-second stream data |
 | `get_recent_activities(days)` | List recent activities as JSON |
 | `get_activity_detail(activity_id)` | Full stored data for one activity |
-| `get_activity_streams(activity_id)` | Stored streams preview for one activity |
+| `get_activity_streams(activity_id, mode, every_n)` | Stored streams for one activity; `mode` can be `preview`, `full`, or `downsampled` |
+| `analyze_race_activity(activity_id, race_distance_m)` | Race split analysis with segment pacing, HR milestones, cadence, power, and fastest windows |
+| `compare_similar_races(activity_id, race_distance_m, distance_tolerance_m, days)` | Compare similar-distance races against a reference activity |
+| `get_pre_race_context(activity_id, weeks)` | Summarise training volume, hard runs, long run, and final-week load before a race |
 | `get_weekly_summary(start_date, end_date)` | Aggregated weekly stats + risks as JSON |
 | `analyze_training_week(start_date, end_date)` | Alias for `get_weekly_summary` |
 | `generate_weekly_report(start_date, end_date)` | Full Markdown weekly report |
@@ -228,7 +231,7 @@ src/strava_training_ai/
   models.py        — Pydantic data models
   analysis.py      — Weekly/monthly aggregation and risk heuristics
   reports.py       — Markdown report rendering
-  mcp_server.py    — MCP server (9 tools)
+  mcp_server.py    — MCP server tools
 
 tests/
   test_analysis.py  — Aggregation, classification, risk heuristics

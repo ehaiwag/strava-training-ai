@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import statistics
 from typing import Any
 
 # ── constants ─────────────────────────────────────────────────────────────────
@@ -395,6 +396,315 @@ def analyze_activity_streams(streams: dict[str, list]) -> dict:
         result["stream_max_hr"] = None
 
     return result
+
+
+# ── race-specific stream analysis ─────────────────────────────────────────────
+
+RACE_SPLIT_MARKS_M = (100, 200, 400, 800, 1000, 1200, 1600)
+HR_MILESTONES = (150, 160, 170, 180, 190)
+
+
+def _seconds_to_mmss(seconds: float | None) -> str | None:
+    if seconds is None:
+        return None
+    mins = int(seconds // 60)
+    secs = seconds - mins * 60
+    return f"{mins}:{secs:04.1f}"
+
+
+def interpolate_time_at_distance(
+    time_s: list[int | float],
+    distance_m: list[int | float],
+    target_m: float,
+) -> float | None:
+    """Return interpolated elapsed seconds when distance crosses target_m."""
+    if not time_s or not distance_m or len(time_s) != len(distance_m):
+        return None
+    if target_m <= float(distance_m[0]):
+        return float(time_s[0])
+    for i in range(1, len(distance_m)):
+        d0 = float(distance_m[i - 1])
+        d1 = float(distance_m[i])
+        if d1 >= target_m:
+            t0 = float(time_s[i - 1])
+            t1 = float(time_s[i])
+            if d1 == d0:
+                return t1
+            return t0 + (target_m - d0) * (t1 - t0) / (d1 - d0)
+    return None
+
+
+def interpolate_distance_at_time(
+    time_s: list[int | float],
+    distance_m: list[int | float],
+    target_s: float,
+) -> float | None:
+    """Return interpolated distance at elapsed seconds target_s."""
+    if not time_s or not distance_m or len(time_s) != len(distance_m):
+        return None
+    if target_s <= float(time_s[0]):
+        return float(distance_m[0])
+    for i in range(1, len(time_s)):
+        t0 = float(time_s[i - 1])
+        t1 = float(time_s[i])
+        if t1 >= target_s:
+            d0 = float(distance_m[i - 1])
+            d1 = float(distance_m[i])
+            if t1 == t0:
+                return d1
+            return d0 + (target_s - t0) * (d1 - d0) / (t1 - t0)
+    return float(distance_m[-1])
+
+
+def _values_between(
+    values: list[Any],
+    time_s: list[int | float],
+    start_s: float,
+    end_s: float,
+    *,
+    positive_only: bool = False,
+) -> list[float]:
+    result: list[float] = []
+    for i, t in enumerate(time_s):
+        if i >= len(values):
+            break
+        if start_s <= float(t) <= end_s and values[i] is not None:
+            value = float(values[i])
+            if positive_only and value <= 0:
+                continue
+            result.append(value)
+    return result
+
+
+def _mean_or_none(values: list[float]) -> float | None:
+    return statistics.mean(values) if values else None
+
+
+def _segment_summary(
+    streams: dict[str, list],
+    start_m: float,
+    end_m: float,
+    start_s: float,
+    end_s: float,
+) -> dict[str, Any]:
+    time_s = streams.get("time", [])
+    seg_time = end_s - start_s
+    seg_dist = end_m - start_m
+    hr = _values_between(streams.get("heartrate", []), time_s, start_s, end_s)
+    cadence = _values_between(
+        streams.get("cadence", []), time_s, start_s, end_s, positive_only=True
+    )
+    watts = _values_between(
+        streams.get("watts", []), time_s, start_s, end_s, positive_only=True
+    )
+    velocity = _values_between(
+        streams.get("velocity_smooth", []), time_s, start_s, end_s, positive_only=True
+    )
+    return {
+        "start_m": round(start_m, 3),
+        "end_m": round(end_m, 3),
+        "distance_m": round(seg_dist, 3),
+        "split_s": round(seg_time, 3),
+        "split": _seconds_to_mmss(seg_time),
+        "pace_s_per_km": (
+            round(seg_time / (seg_dist / 1000), 3) if seg_dist > 0 else None
+        ),
+        "pace": format_pace(seg_time / (seg_dist / 1000)) if seg_dist > 0 else None,
+        "avg_hr": round(_mean_or_none(hr), 1) if hr else None,
+        "end_hr": hr[-1] if hr else None,
+        "avg_cadence": round(_mean_or_none(cadence), 1) if cadence else None,
+        "avg_watts": round(_mean_or_none(watts), 1) if watts else None,
+        "avg_speed_mps": round(_mean_or_none(velocity), 3) if velocity else None,
+    }
+
+
+def _fastest_distance_window(
+    time_s: list[int | float],
+    distance_m: list[int | float],
+    window_m: float,
+) -> dict[str, Any] | None:
+    best: tuple[float, float, float, float, float] | None = None
+    for i, start_d_raw in enumerate(distance_m):
+        start_d = float(start_d_raw)
+        start_t = float(time_s[i])
+        end_d = start_d + window_m
+        end_t = interpolate_time_at_distance(time_s, distance_m, end_d)
+        if end_t is None:
+            continue
+        duration = end_t - start_t
+        if duration <= 0:
+            continue
+        if best is None or duration < best[0]:
+            best = (duration, start_t, end_t, start_d, end_d)
+    if best is None:
+        return None
+    duration, start_t, end_t, start_d, end_d = best
+    return {
+        "distance_m": window_m,
+        "duration_s": round(duration, 3),
+        "duration": _seconds_to_mmss(duration),
+        "start_s": round(start_t, 3),
+        "end_s": round(end_t, 3),
+        "start_m": round(start_d, 3),
+        "end_m": round(end_d, 3),
+        "pace_s_per_km": round(duration / (window_m / 1000), 3),
+        "pace": format_pace(duration / (window_m / 1000)),
+    }
+
+
+def analyze_race_streams(
+    activity: dict[str, Any],
+    streams: dict[str, list],
+    race_distance_m: float = 1609.344,
+) -> dict[str, Any]:
+    """Return race-distance split, pacing, HR, cadence, and power metrics."""
+    time_s = streams.get("time", [])
+    distance_m = streams.get("distance", [])
+    if not time_s or not distance_m:
+        return {"error": "Race analysis requires time and distance streams."}
+
+    recorded_distance_m = float(activity.get("distance_m") or distance_m[-1] or 0)
+    recorded_time_s = float(activity.get("moving_time_s") or time_s[-1] or 0)
+    race_time_s = interpolate_time_at_distance(time_s, distance_m, race_distance_m)
+
+    split_marks = [
+        float(mark)
+        for mark in RACE_SPLIT_MARKS_M
+        if mark < min(recorded_distance_m, race_distance_m)
+    ]
+    if race_distance_m <= recorded_distance_m:
+        split_marks.append(float(race_distance_m))
+    elif recorded_distance_m not in split_marks:
+        split_marks.append(recorded_distance_m)
+
+    cumulative = []
+    for mark in split_marks:
+        t_at_mark = interpolate_time_at_distance(time_s, distance_m, mark)
+        cumulative.append({
+            "distance_m": round(mark, 3),
+            "time_s": round(t_at_mark, 3) if t_at_mark is not None else None,
+            "time": _seconds_to_mmss(t_at_mark),
+        })
+
+    segments = []
+    prev_m = 0.0
+    prev_t = 0.0
+    for end_m in [400.0, 800.0, 1200.0, 1600.0]:
+        if end_m > recorded_distance_m:
+            break
+        end_t = interpolate_time_at_distance(time_s, distance_m, end_m)
+        if end_t is None:
+            break
+        segments.append(_segment_summary(streams, prev_m, end_m, prev_t, end_t))
+        prev_m = end_m
+        prev_t = end_t
+
+    if recorded_distance_m > prev_m and recorded_time_s > prev_t:
+        segments.append(
+            _segment_summary(
+                streams, prev_m, recorded_distance_m, prev_t, recorded_time_s
+            )
+        )
+
+    full_400s = [s for s in segments if abs(s["distance_m"] - 400.0) < 0.01]
+    pacing = {
+        "split_spread_s": None,
+        "first_to_third_delta_s": None,
+        "finish_vs_third_delta_s": None,
+        "verdict": "insufficient segment data",
+    }
+    if len(full_400s) >= 4:
+        split_times = [float(s["split_s"]) for s in full_400s[:4]]
+        pacing["split_spread_s"] = round(max(split_times) - min(split_times), 1)
+        pacing["first_to_third_delta_s"] = round(split_times[2] - split_times[0], 1)
+        pacing["finish_vs_third_delta_s"] = round(split_times[3] - split_times[2], 1)
+        if split_times[0] + 6 < split_times[2]:
+            pacing["verdict"] = "fast start with third-lap fade"
+        elif abs(max(split_times) - min(split_times)) <= 4:
+            pacing["verdict"] = "even pacing"
+        elif split_times[3] < split_times[2] - 3:
+            pacing["verdict"] = "late rally after mid-race slowdown"
+        else:
+            pacing["verdict"] = "variable pacing"
+
+    heartrate = streams.get("heartrate", [])
+    hr_milestones = {}
+    for threshold in HR_MILESTONES:
+        first = next(
+            (
+                float(time_s[i])
+                for i, hr in enumerate(heartrate)
+                if i < len(time_s) and hr is not None and float(hr) >= threshold
+            ),
+            None,
+        )
+        hr_milestones[str(threshold)] = {
+            "time_s": round(first, 3) if first is not None else None,
+            "time": _seconds_to_mmss(first),
+        }
+
+    fastest_windows = {
+        str(window): _fastest_distance_window(time_s, distance_m, float(window))
+        for window in (100, 200, 400)
+    }
+
+    return {
+        "activity_id": activity.get("id"),
+        "name": activity.get("name"),
+        "date": (
+            activity.get("start_date_local") or activity.get("start_date") or ""
+        )[:10],
+        "recorded_distance_m": round(recorded_distance_m, 3),
+        "recorded_time_s": round(recorded_time_s, 3),
+        "recorded_time": _seconds_to_mmss(recorded_time_s),
+        "race_distance_m": race_distance_m,
+        "race_time_s": round(race_time_s, 3) if race_time_s is not None else None,
+        "race_time": _seconds_to_mmss(race_time_s),
+        "cumulative_splits": cumulative,
+        "segments": segments,
+        "pacing": pacing,
+        "hr_milestones": hr_milestones,
+        "fastest_windows": fastest_windows,
+        "stream_points": len(time_s),
+    }
+
+
+def compare_race_analyses(race_analyses: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return compact comparison data for several race analyses."""
+    valid = [r for r in race_analyses if not r.get("error")]
+    valid.sort(key=lambda r: r.get("date") or "")
+    best = min(
+        (r for r in valid if r.get("race_time_s") is not None),
+        key=lambda r: r["race_time_s"],
+        default=None,
+    )
+    return {
+        "count": len(valid),
+        "best_activity_id": best.get("activity_id") if best else None,
+        "best_race_time": best.get("race_time") if best else None,
+        "races": [
+            {
+                "activity_id": r.get("activity_id"),
+                "date": r.get("date"),
+                "name": r.get("name"),
+                "race_time": r.get("race_time"),
+                "race_time_s": r.get("race_time_s"),
+                "pacing_verdict": r.get("pacing", {}).get("verdict"),
+                "400m_splits": [
+                    seg.get("split")
+                    for seg in r.get("segments", [])
+                    if abs((seg.get("distance_m") or 0) - 400.0) < 0.01
+                ][:4],
+                "first_to_third_delta_s": r.get("pacing", {}).get(
+                    "first_to_third_delta_s"
+                ),
+                "finish_vs_third_delta_s": r.get("pacing", {}).get(
+                    "finish_vs_third_delta_s"
+                ),
+            }
+            for r in valid
+        ],
+    }
 
 
 # ── monthly aggregation ───────────────────────────────────────────────────────

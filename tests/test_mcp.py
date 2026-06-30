@@ -29,6 +29,15 @@ class TestMcpToolRegistration:
     def test_get_activity_streams_registered(self):
         assert "get_activity_streams" in self._tool_names()
 
+    def test_analyze_race_activity_registered(self):
+        assert "analyze_race_activity" in self._tool_names()
+
+    def test_compare_similar_races_registered(self):
+        assert "compare_similar_races" in self._tool_names()
+
+    def test_get_pre_race_context_registered(self):
+        assert "get_pre_race_context" in self._tool_names()
+
     def test_get_weekly_summary_registered(self):
         assert "get_weekly_summary" in self._tool_names()
 
@@ -38,16 +47,20 @@ class TestMcpToolRegistration:
     def test_generate_weekly_report_registered(self):
         assert "generate_weekly_report" in self._tool_names()
 
-    def test_all_eight_tools_present(self):
+    def test_core_tools_present(self):
         expected = {
             "sync_strava_data",
             "sync_strava_streams",
             "get_recent_activities",
             "get_activity_detail",
             "get_activity_streams",
+            "analyze_race_activity",
+            "compare_similar_races",
+            "get_pre_race_context",
             "get_weekly_summary",
             "analyze_training_week",
             "generate_weekly_report",
+            "generate_monthly_report",
         }
         assert expected.issubset(self._tool_names())
 

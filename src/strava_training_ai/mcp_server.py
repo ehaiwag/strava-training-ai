@@ -9,8 +9,10 @@ from mcp.server.fastmcp import FastMCP
 
 from strava_training_ai.analysis import (
     aggregate_week,
+    analyze_race_streams,
     analyze_activity_streams,
     check_risks,
+    compare_race_analyses,
     generate_recommendation,
     aggregate_month,
     check_month_risks,
@@ -18,9 +20,11 @@ from strava_training_ai.analysis import (
 from strava_training_ai.config import DB_PATH
 from strava_training_ai.database import (
     activities_missing_streams,
+    fetch_activity,
     fetch_activities_in_range,
     fetch_activities_since,
     fetch_month_history,
+    fetch_similar_run_activities,
     fetch_streams,
     fetch_week_history,
     get_conn,
@@ -142,11 +146,17 @@ def get_activity_detail(activity_id: int) -> str:
 
 
 @mcp.tool()
-def get_activity_streams(activity_id: int) -> str:
+def get_activity_streams(
+    activity_id: int,
+    mode: str = "preview",
+    every_n: int = 5,
+) -> str:
     """Return stored stream data for an activity.
 
     Args:
         activity_id: Strava activity ID.
+        mode: preview, full, or downsampled.
+        every_n: Downsample interval when mode is downsampled.
     """
     init_db(DB_PATH)
     with get_conn(DB_PATH) as conn:
@@ -156,12 +166,175 @@ def get_activity_streams(activity_id: int) -> str:
             "error": f"No streams for activity {activity_id}. "
                      "Run sync-streams first."
         })
-    # return lengths and first 5 values per stream to keep payload manageable
-    preview = {
+    if mode == "full":
+        return json.dumps(streams, indent=2)
+    if mode == "downsampled":
+        step = max(1, int(every_n))
+        return json.dumps({
+            k: {"length": len(v), "step": step, "data": v[::step]}
+            for k, v in streams.items()
+        }, indent=2)
+    if mode != "preview":
+        return json.dumps({"error": "mode must be preview, full, or downsampled"})
+    return json.dumps({
         k: {"length": len(v), "sample": v[:5]}
         for k, v in streams.items()
-    }
-    return json.dumps(preview, indent=2)
+    }, indent=2)
+
+
+@mcp.tool()
+def analyze_race_activity(
+    activity_id: int,
+    race_distance_m: float = 1609.344,
+) -> str:
+    """Analyse a race activity using stored streams.
+
+    Args:
+        activity_id: Strava activity ID.
+        race_distance_m: Target race distance in metres; mile = 1609.344.
+    """
+    init_db(DB_PATH)
+    with get_conn(DB_PATH) as conn:
+        activity = fetch_activity(conn, activity_id)
+        streams = fetch_streams(conn, activity_id)
+    if not activity:
+        return json.dumps({"error": f"Activity {activity_id} not found."})
+    if not streams:
+        return json.dumps({
+            "error": f"No streams for activity {activity_id}. Run sync-streams first."
+        })
+    return json.dumps(analyze_race_streams(activity, streams, race_distance_m), indent=2)
+
+
+@mcp.tool()
+def compare_similar_races(
+    activity_id: int,
+    race_distance_m: float = 1609.344,
+    distance_tolerance_m: float = 150.0,
+    days: int = 365,
+) -> str:
+    """Compare an activity against similar-distance run races.
+
+    Args:
+        activity_id: Reference Strava activity ID.
+        race_distance_m: Target race distance in metres; mile = 1609.344.
+        distance_tolerance_m: Distance window around race_distance_m.
+        days: Number of days back from the reference race to search.
+    """
+    init_db(DB_PATH)
+    with get_conn(DB_PATH) as conn:
+        activity = fetch_activity(conn, activity_id)
+        if not activity:
+            return json.dumps({"error": f"Activity {activity_id} not found."})
+        start_dt = datetime.fromisoformat(
+            activity["start_date"].replace("Z", "+00:00")
+        ) - timedelta(days=days)
+        start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_iso = activity["start_date"]
+        races = fetch_similar_run_activities(
+            conn, race_distance_m, start_iso, end_iso, distance_tolerance_m
+        )
+        analyses = []
+        reference_analysis = None
+        for race in races:
+            streams = fetch_streams(conn, race["id"])
+            if streams:
+                analysis = analyze_race_streams(race, streams, race_distance_m)
+                if race["id"] == activity_id:
+                    reference_analysis = analysis
+                analyses.append(analysis)
+    if reference_analysis and reference_analysis.get("race_time_s"):
+        max_time_s = float(reference_analysis["race_time_s"]) * 1.5
+        analyses = [
+            a for a in analyses
+            if a.get("race_time_s") is not None and float(a["race_time_s"]) <= max_time_s
+        ]
+    return json.dumps(compare_race_analyses(analyses), indent=2)
+
+
+@mcp.tool()
+def get_pre_race_context(activity_id: int, weeks: int = 6) -> str:
+    """Return training context before a race.
+
+    Args:
+        activity_id: Strava activity ID.
+        weeks: Number of weeks before race day to summarize.
+    """
+    init_db(DB_PATH)
+    with get_conn(DB_PATH) as conn:
+        activity = fetch_activity(conn, activity_id)
+        if not activity:
+            return json.dumps({"error": f"Activity {activity_id} not found."})
+        race_dt = datetime.fromisoformat(activity["start_date"].replace("Z", "+00:00"))
+        start_dt = race_dt - timedelta(days=7 * weeks)
+        end_dt = race_dt - timedelta(seconds=1)
+        rows = fetch_activities_in_range(
+            conn,
+            start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+
+    weekly = []
+    for i in range(weeks, 0, -1):
+        wk_start = race_dt - timedelta(days=7 * i)
+        wk_end = race_dt - timedelta(days=7 * (i - 1), seconds=1)
+        wk_rows = [
+            r
+            for r in rows
+            if wk_start
+            <= datetime.fromisoformat(r["start_date"].replace("Z", "+00:00"))
+            <= wk_end
+        ]
+        stats = aggregate_week(
+            wk_rows,
+            wk_start.strftime("%Y-%m-%d"),
+            wk_end.strftime("%Y-%m-%d"),
+        )
+        weekly.append({
+            "label": f"week_minus_{i}",
+            "start": stats.week_start,
+            "end": stats.week_end,
+            "run_count": stats.run_count,
+            "distance_km": round(stats.total_distance_km, 2),
+            "hard_run_count": stats.hard_run_count,
+            "long_run_km": (
+                round(stats.long_run.distance_km, 2) if stats.long_run else None
+            ),
+        })
+
+    runs = aggregate_week(
+        rows,
+        start_dt.strftime("%Y-%m-%d"),
+        end_dt.strftime("%Y-%m-%d"),
+    )
+    last7_start = race_dt - timedelta(days=7)
+    last7_rows = [
+        r
+        for r in rows
+        if last7_start
+        <= datetime.fromisoformat(r["start_date"].replace("Z", "+00:00"))
+        <= end_dt
+    ]
+    last7 = aggregate_week(
+        last7_rows,
+        last7_start.strftime("%Y-%m-%d"),
+        end_dt.strftime("%Y-%m-%d"),
+    )
+    return json.dumps({
+        "activity_id": activity_id,
+        "race_date": activity["start_date_local"][:10] or activity["start_date"][:10],
+        "weeks": weeks,
+        "total_distance_km": round(runs.total_distance_km, 2),
+        "average_weekly_km": (
+            round(runs.total_distance_km / weeks, 2) if weeks else None
+        ),
+        "run_count": runs.run_count,
+        "hard_run_count": runs.hard_run_count,
+        "long_run_km": round(runs.long_run.distance_km, 2) if runs.long_run else None,
+        "last_7_days_km": round(last7.total_distance_km, 2),
+        "last_7_days_runs": last7.run_count,
+        "weekly_breakdown": weekly,
+    }, indent=2)
 
 
 @mcp.tool()
